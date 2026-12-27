@@ -3,7 +3,7 @@
 // Env: GEMINI_API_KEY (required), GEMINI_MODEL (optional), SUPABASE_URL / SUPABASE_KEY (optional overrides).
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://tqjlusoilmzzujodifkz.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_K7yuPviBgvftsV3V5f76Zw_WWaA2Cc7';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const MODELS = ['gemini-flash-latest', 'gemini-2.5-flash'];
 const MAX_PROMPT = 20000;
 const LIMIT = 30, WINDOW = 60 * 60 * 1000; // best-effort per-instance limit: 30 calls / user / hour
 const hits = new Map();
@@ -36,19 +36,30 @@ module.exports = async (req, res) => {
   const prompt = body && typeof body.prompt === 'string' ? body.prompt : '';
   if (!prompt || prompt.length > MAX_PROMPT) return res.status(400).json({ error: 'bad_prompt' });
 
+  const models = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : MODELS;
+  let last = 'upstream_unknown';
   try {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 8192, responseMimeType: 'application/json' } })
-    });
-    if (r.status === 429) return res.status(429).json({ error: 'rate_limited' });
-    if (!r.ok) return res.status(502).json({ error: 'upstream_' + r.status });
-    const j = await r.json();
-    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
-    const text = parts.map(p => p.text || '').join('');
-    if (!text) return res.status(502).json({ error: 'empty_response' });
-    return res.status(200).json({ text });
+    for (const model of models) {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 8192, responseMimeType: 'application/json' } })
+      });
+      if (r.status === 429) return res.status(429).json({ error: 'rate_limited' });
+      if (!r.ok) {
+        let msg = ''; try { msg = (await r.json()).error.message || ''; } catch (e) {}
+        last = 'gemini_' + r.status + (msg ? ': ' + msg.slice(0, 160) : '');
+        console.error('Gemini error', model, r.status, msg);
+        if (r.status === 404 || r.status === 400) continue; // model unavailable: try the next one
+        return res.status(502).json({ error: last });
+      }
+      const j = await r.json();
+      const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+      const text = parts.map(p => p.text || '').join('');
+      if (!text) { last = 'gemini_empty: ' + ((j.candidates && j.candidates[0] && j.candidates[0].finishReason) || (j.promptFeedback && j.promptFeedback.blockReason) || 'no text'); console.error(last); continue; }
+      return res.status(200).json({ text });
+    }
+    return res.status(502).json({ error: last });
   } catch (e) { return res.status(502).json({ error: 'upstream_unreachable' }); }
 };
 function safeParse(s) { try { return JSON.parse(s); } catch (e) { return null; } }

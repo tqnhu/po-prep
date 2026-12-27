@@ -112,7 +112,7 @@ function getSample(){
       if(r.status===401)throw {code:'signin'};
       if(r.status===429)throw {code:'rate_limited'};
       if(r.status===503)throw {code:'unavailable'};
-      if(!r.ok)throw {code:'failed'};
+      if(!r.ok){let d='';try{d=(await r.json()).error||'';}catch(e){}throw {code:'failed',detail:d};}
       return (await r.json()).text;
     }};
     return null;
@@ -236,7 +236,7 @@ function mountAI(el,o){
       S.fb[key]={f,a:ans};pushHist({ts:Date.now(),kind:o.kind,id:String(o.id),lang:S.lang,title:typeof o.title==='function'?o.title():o.title,a:ans,f});save();btn.textContent=t('aiBtnAgain');show(f,false);
     }catch(e){
       const c=e&&e.code;
-      res.innerHTML=`<p style="color:var(--bad)">${esc(c==='signin'?t('aiSignin'):c==='unavailable'||c==='not_granted'?t('aiNA'):c==='rate_limited'?t('aiRate'):t('aiFail'))}</p>`;
+      res.innerHTML=`<p style="color:var(--bad)">${esc(c==='signin'?t('aiSignin'):c==='unavailable'||c==='not_granted'?t('aiNA'):c==='rate_limited'?t('aiRate'):t('aiFail')+(e&&e.detail?' ['+e.detail+']':''))}</p>`;
     }finally{btn.disabled=false;}
   };
 }
