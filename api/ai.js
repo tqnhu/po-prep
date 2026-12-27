@@ -1,9 +1,9 @@
 // POST /api/ai  { prompt }  ->  { text }
 // Requires a valid Supabase session (Authorization: Bearer <access token>) so only signed-in users can spend AI credits.
-// Env: ANTHROPIC_API_KEY (required), ANTHROPIC_MODEL (optional), SUPABASE_URL / SUPABASE_KEY (optional overrides).
+// Env: GEMINI_API_KEY (required), GEMINI_MODEL (optional), SUPABASE_URL / SUPABASE_KEY (optional overrides).
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://tqjlusoilmzzujodifkz.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_K7yuPviBgvftsV3V5f76Zw_WWaA2Cc7';
-const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-6';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const MAX_PROMPT = 20000;
 const LIMIT = 30, WINDOW = 60 * 60 * 1000; // best-effort per-instance limit: 30 calls / user / hour
 const hits = new Map();
@@ -18,7 +18,7 @@ function limited(uid) {
 module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'method_not_allowed' });
-  if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ error: 'ai_not_configured' });
+  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'ai_not_configured' });
 
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
@@ -37,15 +37,17 @@ module.exports = async (req, res) => {
   if (!prompt || prompt.length > MAX_PROMPT) return res.status(400).json({ error: 'bad_prompt' });
 
   try {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: MODEL, max_tokens: 2000, messages: [{ role: 'user', content: prompt }] })
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 8192, responseMimeType: 'application/json' } })
     });
     if (r.status === 429) return res.status(429).json({ error: 'rate_limited' });
     if (!r.ok) return res.status(502).json({ error: 'upstream_' + r.status });
     const j = await r.json();
-    const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+    const text = parts.map(p => p.text || '').join('');
+    if (!text) return res.status(502).json({ error: 'empty_response' });
     return res.status(200).json({ text });
   } catch (e) { return res.status(502).json({ error: 'upstream_unreachable' }); }
 };
