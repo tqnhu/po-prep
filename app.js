@@ -610,6 +610,27 @@ function glossary(){
 
 /* ---------- PROGRESS ---------- */
 let resetSure=false;
+/* ---- backup / transfer (export JSON, import & merge) ---- */
+function exportJSON(){return JSON.stringify({app:'poprep',v:1,exported:new Date().toISOString(),state:S},null,1);}
+function mergeVal(a,b){
+  if(a===undefined||a===null||a==='')return b;
+  if(Array.isArray(a)&&Array.isArray(b)){const seen=new Set(a.map(x=>JSON.stringify(x)));return a.concat(b.filter(x=>!seen.has(JSON.stringify(x))));}
+  if(a&&b&&typeof a==='object'&&typeof b==='object'&&!Array.isArray(a)&&!Array.isArray(b)){for(const k in b)a[k]=mergeVal(a[k],b[k]);return a;}
+  return a;
+}
+function importJSON(txt){
+  let j;try{j=JSON.parse(txt);}catch(e){return false;}
+  let inc=j&&j.app==='poprep'&&j.state?j.state:j;
+  if(!inc||typeof inc!=='object'||!['ans','cov','stories','hist','cases'].some(k=>k in inc))return false;
+  const cur=S;
+  S=JSON.parse(JSON.stringify(inc));S.stories=S.stories||[];migrateLang(S.lang||cur.lang);inc=S;S=cur;
+  ['ans','cases','draft','cov','bm','cards','fb','gfav'].forEach(k=>{if(inc[k]!==undefined)S[k]=mergeVal(S[k]||{},inc[k]);});
+  ['mocks','stories','hist'].forEach(k=>{S[k]=mergeVal(S[k]||[],inc[k]||[]);});
+  S.hist.sort((x,y)=>(x.ts||0)-(y.ts||0));if(S.hist.length>300)S.hist=S.hist.slice(-300);
+  if(inc.tools&&typeof inc.tools==='object'){S.tools=S.tools||{};for(const k in inc.tools)if(!(k in S.tools))S.tools[k]=inc.tools[k];}
+  save();return true;
+}
+
 function progress(){
   const cs=catStats(),o=overall();
   $('#app').innerHTML=`<h1>${t('progress')}</h1><p class="sub">${t('progSub')}</p>
@@ -618,7 +639,17 @@ function progress(){
   <div class="card"><h2>${t('byT')}</h2>${Object.entries(cs).map(([k,v])=>`<div style="margin-bottom:14px"><div class="row sp small"><span><b>${esc(CATS[k])}</b> <span class="mut">${t('attShort',{d:v.done,t:v.total})}</span></span><b>${v.done?pct(v.avg):'–'}</b></div>${bar(v.done?v.avg:0,band(v.avg))}</div>`).join('')}</div>
   <div class="card"><h2>${t('mocks')}</h2>${S.mocks.length?mockHistory():`<span class="mut">${t('none')}</span>`}</div>
   <div class="card"><h2>${t('yourData')}</h2><p class="mut small" style="margin-top:0">${t('dataD')}</p>
-   <div class="row"><button id="exp">${t('copyNotes')}</button><button id="rst">${resetSure?t('resetSure'):t('reset')}</button></div></div>`;
+   <div class="row"><button id="exp">${t('copyNotes')}</button><button id="rst">${resetSure?t('resetSure'):t('reset')}</button></div></div>
+  <div class="card"><h2>${t('xferT')}</h2><p class="mut small" style="margin-top:0">${t('xferD')}</p>
+   <div class="row"><button id="x-copy">${t('expJson')}</button><button id="x-dl">${t('dlJson')}</button></div>
+   <h3 style="margin-top:16px">${t('impT')}</h3>
+   <textarea id="x-in" style="min-height:90px" placeholder="${esc(t('impPh'))}"></textarea>
+   <div class="row" style="margin-top:8px"><button class="pri" id="x-go">${t('impBtn')}</button><label class="ghost" style="cursor:pointer">${t('pickFile')}<input type="file" id="x-file" accept=".json,application/json" style="display:none"></label><span id="x-msg" class="small" role="status"></span></div></div>`;
+  $('#x-copy').onclick=e=>copyText(exportJSON(),e.target);
+  $('#x-dl').onclick=()=>{try{const b=new Blob([exportJSON()],{type:'application/json'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download='poprep-backup.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);}catch(e){}};
+  const doImp=txt=>{const m=$('#x-msg');if(importJSON(txt)){m.style.color='var(--good,green)';m.textContent=t('impOk');setTimeout(()=>progress(),900);}else{m.style.color='var(--bad)';m.textContent=t('impBad');}};
+  $('#x-go').onclick=()=>doImp($('#x-in').value.trim());
+  $('#x-file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>doImp(String(r.result||''));r.readAsText(f);};
   $('#exp').onclick=e=>{
     const txt=[`# ${t('notesAns')}`,...Q.filter(q=>ans()[q.id]).map(q=>`\n## ${q.q}\n${ans()[q.id]}`),`\n# ${t('notesStories')}`,...myStories().map(storyText)].join('\n');
     copyText(txt,e.target);
