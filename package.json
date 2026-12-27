@@ -1,0 +1,7 @@
+{
+  "name": "po-prep",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Product Owner interview preparation (EN/FR) with Google sign-in, Supabase sync and AI feedback",
+  "engines": { "node": ">=20" }
+}
