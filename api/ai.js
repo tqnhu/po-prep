@@ -3,7 +3,8 @@
 // Env: GEMINI_API_KEY (required), GEMINI_MODEL (optional), SUPABASE_URL / SUPABASE_KEY (optional overrides).
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://tqjlusoilmzzujodifkz.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_K7yuPviBgvftsV3V5f76Zw_WWaA2Cc7';
-const MODELS = ['gemini-flash-latest', 'gemini-2.5-flash'];
+// Fast first: gemini-2.5-flash with thinking disabled; fall back to the latest flash alias if it is unavailable.
+const MODELS = [{ name: 'gemini-2.5-flash', thinking: true }, { name: 'gemini-flash-latest' }];
 const MAX_PROMPT = 20000;
 const LIMIT = 30, WINDOW = 60 * 60 * 1000; // best-effort per-instance limit: 30 calls / user / hour
 const hits = new Map();
@@ -36,15 +37,19 @@ module.exports = async (req, res) => {
   const prompt = body && typeof body.prompt === 'string' ? body.prompt : '';
   if (!prompt || prompt.length > MAX_PROMPT) return res.status(400).json({ error: 'bad_prompt' });
 
-  const models = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : MODELS;
+  const models = process.env.GEMINI_MODEL ? [{ name: process.env.GEMINI_MODEL }] : MODELS;
   let last = 'upstream_unknown';
   try {
-    for (const model of models) {
-      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
-        method: 'POST',
+    for (const m of models) {
+      const model = m.name;
+      const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 25000);
+      let r;
+      try { r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+        method: 'POST', signal: ac.signal,
         headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 8192, responseMimeType: 'application/json' } })
-      });
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: Object.assign({ maxOutputTokens: 3000, responseMimeType: 'application/json' }, m.thinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}) })
+      }); } catch (e) { clearTimeout(timer); last = 'gemini_timeout'; continue; }
+      clearTimeout(timer);
       if (r.status === 429) return res.status(429).json({ error: 'rate_limited' });
       if (!r.ok) {
         let msg = ''; try { msg = (await r.json()).error.message || ''; } catch (e) {}
