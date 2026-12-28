@@ -4,7 +4,8 @@
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://tqjlusoilmzzujodifkz.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_K7yuPviBgvftsV3V5f76Zw_WWaA2Cc7';
 // Fast first: gemini-2.5-flash with thinking disabled; fall back to the latest flash alias if it is unavailable.
-const MODELS = [{ name: 'gemini-2.5-flash', thinking: true }, { name: 'gemini-flash-latest' }];
+const MODELS = [{ name: 'gemini-2.5-flash', thinking: true }, { name: 'gemini-2.5-flash-lite', thinking: true }, { name: 'gemini-flash-latest' }];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MAX_PROMPT = 20000;
 const LIMIT = 30, WINDOW = 60 * 60 * 1000; // best-effort per-instance limit: 30 calls / user / hour
 const hits = new Map();
@@ -40,9 +41,11 @@ module.exports = async (req, res) => {
   const models = process.env.GEMINI_MODEL ? [{ name: process.env.GEMINI_MODEL }] : MODELS;
   let last = 'upstream_unknown';
   try {
+    for (let round = 0; round < 2; round++) {
+    if (round) { if (!/gemini_(503|500|504|timeout)/.test(last)) break; await sleep(1200); }
     for (const m of models) {
       const model = m.name;
-      const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 25000);
+      const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 15000);
       let r;
       try { r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
         method: 'POST', signal: ac.signal,
@@ -55,7 +58,7 @@ module.exports = async (req, res) => {
         let msg = ''; try { msg = (await r.json()).error.message || ''; } catch (e) {}
         last = 'gemini_' + r.status + (msg ? ': ' + msg.slice(0, 160) : '');
         console.error('Gemini error', model, r.status, msg);
-        if (r.status === 404 || r.status === 400) continue; // model unavailable: try the next one
+        if ([404, 400, 500, 503, 504].includes(r.status)) continue; // model unavailable or overloaded: try the next one
         return res.status(502).json({ error: last });
       }
       const j = await r.json();
@@ -63,6 +66,7 @@ module.exports = async (req, res) => {
       const text = parts.map(p => p.text || '').join('');
       if (!text) { last = 'gemini_empty: ' + ((j.candidates && j.candidates[0] && j.candidates[0].finishReason) || (j.promptFeedback && j.promptFeedback.blockReason) || 'no text'); console.error(last); continue; }
       return res.status(200).json({ text });
+    }
     }
     return res.status(502).json({ error: last });
   } catch (e) { return res.status(502).json({ error: 'upstream_unreachable' }); }
